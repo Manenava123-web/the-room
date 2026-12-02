@@ -170,6 +170,50 @@ function setCalGridColumns(el, numDays) {
 let weekOffset  = 0;
 let agendaFilter = 'todos';
 
+function _agendaMatchesFilter(cls, filter) {
+  if (filter === 'todos') return true;
+  if (filter === 'spinning') return cls.tipo === 'SPINNING';
+  if (filter === 'pilates') return cls.tipo === 'PILATES';
+  return true;
+}
+
+function _clasesEnCeldaAgenda(clases, hora, dia, filter) {
+  return clases.filter(c =>
+    c.hora === hora && c.diaSemana === dia && _agendaMatchesFilter(c, filter));
+}
+
+function _crearAgendaPill(cls, dia, isDatePast, isToday, nowHour) {
+  const classHour = parseInt(cls.hora.split(':')[0], 10);
+  const isPast    = isDatePast || (isToday && classHour < nowHour);
+  const isCancelled = cls.sesionCancelada;
+  const full = cls.llena || isPast;
+  const low  = !isPast && !isCancelled && !cls.llena && cls.lugaresDisponibles <= 2;
+  const tipoLabel = cls.tipo === 'SPINNING' ? 'Indoor Cycling' : 'Pilates';
+  const pill = document.createElement('a');
+  pill.className = 'class-pill ' + (
+    isPast ? 'pill-past'
+    : isCancelled ? 'pill-cancelada'
+    : full ? 'pill-full'
+    : cls.tipo === 'SPINNING' ? 'pill-spin' : 'pill-pilates');
+  const spotsText = isPast ? 'PASADO' : isCancelled ? 'CANCELADA' : cls.llena ? 'LLENO' : `${cls.lugaresDisponibles} lugares`;
+  pill.innerHTML = `
+    ${cls.masterClass ? '<span class="pill-master-tag">Master Class</span>' : ''}
+    <span class="pill-name">${tipoLabel}</span>
+    <span class="pill-instructor">${cls.instructor ?? ''}</span>
+    <span class="pill-spots${low ? ' low' : ''}">${spotsText}</span>`;
+
+  if (!isPast && !cls.llena && !isCancelled) {
+    const clsSnap = { ...cls };
+    const dayIdx  = DIA_IDX[dia];
+    pill.style.cursor = 'pointer';
+    pill.onclick = () => {
+      if (!currentUser) { openAuth('login'); return; }
+      abrirSeatSelector(clsSnap, dayIdx);
+    };
+  }
+  return pill;
+}
+
 function getMonday(offset) {
   const today = new Date();
   today.setHours(0,0,0,0);
@@ -268,41 +312,16 @@ async function buildAgenda(filter) {
       const isDatePast = colMs < todayMs;
       const isToday    = colMs === todayMs;
       cell.className   = 'aw-cell';
-      const cls = clasesSemana.find(c => c.hora === hora && c.diaSemana === dia);
-
-      if (cls && (agendaFilter === 'todos' ||
-         (agendaFilter === 'spinning' && cls.tipo === 'SPINNING') ||
-         (agendaFilter === 'pilates'  && cls.tipo === 'PILATES'))) {
-
-        const classHour = parseInt(cls.hora.split(':')[0]);
-        const isPast    = isDatePast || (isToday && classHour < nowHour);
-        const isCancelled = cls.sesionCancelada;
-        const full = cls.llena || isPast;
-        const low  = !isPast && !isCancelled && !cls.llena && cls.lugaresDisponibles <= 2;
-        const tipoLabel = cls.tipo === 'SPINNING' ? 'Indoor Cycling' : 'Pilates';
-        const pill = document.createElement('a');
-        pill.className = 'class-pill ' + (
-          isPast ? 'pill-past'
-          : isCancelled ? 'pill-cancelada'
-          : full ? 'pill-full'
-          : cls.tipo === 'SPINNING' ? 'pill-spin' : 'pill-pilates');
-        const spotsText = isPast ? 'PASADO' : isCancelled ? 'CANCELADA' : cls.llena ? 'LLENO' : `${cls.lugaresDisponibles} lugares`;
-        pill.innerHTML = `
-          ${cls.masterClass ? '<span class="pill-master-tag">Master Class</span>' : ''}
-          <span class="pill-name">${tipoLabel}</span>
-          <span class="pill-instructor">${cls.instructor ?? ''}</span>
-          <span class="pill-spots${low ? ' low' : ''}">${spotsText}</span>`;
-
-        if (!isPast && !cls.llena && !isCancelled) {
-          const clsSnap = { ...cls };
-          const dayIdx  = DIA_IDX[dia];
-          pill.style.cursor = 'pointer';
-          pill.onclick = () => {
-            if (!currentUser) { openAuth('login'); return; }
-            abrirSeatSelector(clsSnap, dayIdx);
-          };
-        }
-        cell.appendChild(pill);
+      const enCelda = _clasesEnCeldaAgenda(clasesSemana, hora, dia, agendaFilter);
+      if (enCelda.length === 1) {
+        cell.appendChild(_crearAgendaPill(enCelda[0], dia, isDatePast, isToday, nowHour));
+      } else if (enCelda.length > 1) {
+        const stack = document.createElement('div');
+        stack.className = 'aw-cell-pills';
+        enCelda.forEach(cls => {
+          stack.appendChild(_crearAgendaPill(cls, dia, isDatePast, isToday, nowHour));
+        });
+        cell.appendChild(stack);
       }
       g.appendChild(cell);
     });
@@ -1358,7 +1377,10 @@ function renderClasesAdmin() {
 
   if (!lista.length) { body.innerHTML = '<p class="resv-empty">Sin clases para mostrar.</p>'; return; }
 
-  const horas = [...new Set(lista.map(c => c.hora))].sort();
+  const horasFuente = clasesAdminFiltro === 'inactivas'
+    ? clasesAdminData
+    : clasesAdminData.filter(c => c.tipo === clasesAdminFiltro);
+  const horas = [...new Set(horasFuente.map(c => c.hora))].sort();
 
   const monday  = getMonday(clasesAdminWeekOffset);
   const todayMs = new Date().setHours(0,0,0,0);
@@ -1377,7 +1399,8 @@ function renderClasesAdmin() {
       <span class="week-label">${weekStr}</span>
       <button class="week-nav-btn" onclick="adminNextWeek()" aria-label="Semana siguiente">&#8594;</button>
     </div>`;
-  html += `<div class="admin-cal-grid clases-admin-grid" style="--cal-cols:${calendarDays.length}">`;
+  const ncol = calendarDays.length;
+  html += `<div class="admin-cal-grid clases-admin-grid" style="--cal-cols:${ncol};grid-template-columns:56px repeat(${ncol},minmax(78px,1fr))">`;
 
   html += '<div class="aw-corner"></div>';
 
@@ -1392,9 +1415,12 @@ function renderClasesAdmin() {
     html += `<div class="aw-time">${hora.replace(/^0/,'')}</div>`;
     calendarDays.forEach((dia, i) => {
       const isPast = colDates[i].isPast;
-      const cls = lista.find(c => c.hora === hora && c.diaSemana === dia);
-      if (cls) {
-        html += `<div class="aw-cell${isPast ? ' cell-past' : ''}">${renderAdminPill(cls, isPast)}</div>`;
+      const enCelda = lista.filter(c => c.hora === hora && c.diaSemana === dia);
+      if (enCelda.length === 1) {
+        html += `<div class="aw-cell${isPast ? ' cell-past' : ''}">${renderAdminPill(enCelda[0], isPast)}</div>`;
+      } else if (enCelda.length > 1) {
+        const pills = enCelda.map(c => renderAdminPill(c, isPast)).join('');
+        html += `<div class="aw-cell${isPast ? ' cell-past' : ''}"><div class="aw-cell-pills">${pills}</div></div>`;
       } else {
         html += `<div class="aw-cell${isPast ? ' cell-past' : ''}"></div>`;
       }
